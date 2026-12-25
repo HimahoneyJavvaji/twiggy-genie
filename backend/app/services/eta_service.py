@@ -7,7 +7,6 @@ from sqlalchemy.orm import Session
 from app.models.restaurant import Restaurant
 
 
-# These are transparent planning assumptions, not live traffic data.
 DEFAULT_AVERAGE_SPEED_KMH = 20.0
 DEFAULT_ROAD_DISTANCE_FACTOR = 1.3
 
@@ -26,7 +25,8 @@ def haversine_km(
     lat2: float,
     lng2: float,
 ) -> float:
-    """Calculate straight-line distance between two coordinates in km."""
+    """Calculate straight-line distance between coordinates in km."""
+
     _validate_coordinates(lat1, lng1)
     _validate_coordinates(lat2, lng2)
 
@@ -34,6 +34,7 @@ def haversine_km(
 
     lat1_rad = math.radians(lat1)
     lat2_rad = math.radians(lat2)
+
     delta_lat = math.radians(lat2 - lat1)
     delta_lng = math.radians(lng2 - lng1)
 
@@ -44,9 +45,12 @@ def haversine_km(
         * math.sin(delta_lng / 2) ** 2
     )
 
-    # Protect against tiny floating-point errors.
     a = min(1.0, max(0.0, a))
-    central_angle = 2 * math.atan2(math.sqrt(a), math.sqrt(1 - a))
+
+    central_angle = 2 * math.atan2(
+        math.sqrt(a),
+        math.sqrt(1 - a),
+    )
 
     return earth_radius_km * central_angle
 
@@ -55,12 +59,8 @@ def get_city_reference_coordinates(
     db: Session,
     city: str,
 ) -> Optional[tuple[float, float]]:
-    """
-    Calculate the average coordinates of restaurants in a city.
+    """Calculate the average restaurant coordinates for a city."""
 
-    This is only a fallback reference point when customer coordinates
-    have not been provided. It is not the customer's actual location.
-    """
     locations = (
         db.query(Restaurant.lat, Restaurant.lng)
         .filter(
@@ -74,8 +74,13 @@ def get_city_reference_coordinates(
     if not locations:
         return None
 
-    average_lat = sum(float(row.lat) for row in locations) / len(locations)
-    average_lng = sum(float(row.lng) for row in locations) / len(locations)
+    average_lat = sum(
+        float(row.lat) for row in locations
+    ) / len(locations)
+
+    average_lng = sum(
+        float(row.lng) for row in locations
+    ) / len(locations)
 
     return average_lat, average_lng
 
@@ -88,14 +93,9 @@ def estimate_delivery_eta(
     delivery_lng: Optional[float] = None,
     average_speed_kmh: float = DEFAULT_AVERAGE_SPEED_KMH,
     road_distance_factor: float = DEFAULT_ROAD_DISTANCE_FACTOR,
+    city_reference: Optional[tuple[float, float]] = None,
 ) -> Optional[dict]:
-    """
-    Estimate delivery time as preparation time plus travel time.
 
-    Exact customer coordinates are preferred. If they are unavailable,
-    the city's average restaurant coordinates are used as an explicitly
-    approximate reference point.
-    """
     if prep_minutes < 0:
         raise ValueError("Preparation time cannot be negative.")
 
@@ -115,17 +115,27 @@ def estimate_delivery_eta(
 
     if delivery_lat is not None and delivery_lng is not None:
         _validate_coordinates(delivery_lat, delivery_lng)
+
         customer_lat = delivery_lat
         customer_lng = delivery_lng
+
         location_source = "customer_coordinates"
         is_approximate = False
+
     else:
-        reference = get_city_reference_coordinates(db, restaurant.city)
+        reference = city_reference
+
+        if reference is None:
+            reference = get_city_reference_coordinates(
+                db,
+                restaurant.city,
+            )
 
         if reference is None:
             return None
 
         customer_lat, customer_lng = reference
+
         location_source = "city_average_reference"
         is_approximate = True
 
@@ -136,7 +146,9 @@ def estimate_delivery_eta(
         customer_lng,
     )
 
-    estimated_road_km = straight_line_km * road_distance_factor
+    estimated_road_km = (
+        straight_line_km * road_distance_factor
+    )
 
     travel_minutes = math.ceil(
         estimated_road_km / average_speed_kmh * 60
@@ -146,8 +158,12 @@ def estimate_delivery_eta(
 
     return {
         "prep_minutes": int(prep_minutes),
-        "straight_line_distance_km": round(straight_line_km, 2),
-        "estimated_road_distance_km": round(estimated_road_km, 2),
+        "straight_line_distance_km": round(
+            straight_line_km, 2
+        ),
+        "estimated_road_distance_km": round(
+            estimated_road_km, 2
+        ),
         "estimated_travel_minutes": travel_minutes,
         "estimated_eta_minutes": total_eta_minutes,
         "location_source": location_source,
